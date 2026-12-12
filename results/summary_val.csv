@@ -1,0 +1,11 @@
+model,strategy,val_accuracy
+gemma,direct,0.6078
+gemma,cot,0.732
+gemma,pot,0.9379
+mamay,direct,0.6601
+mamay,cot,0.8268
+mamay,plan,0.8203
+mamay,fewshot,0.719
+mamay,pot,0.902
+mamay,pot_sc5,0.9346
+mamay_sft,pot_sft,0.9967

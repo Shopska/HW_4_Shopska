@@ -1,40 +1,75 @@
+# HW4: малі LLM розв'язують задачі з математики за 5 клас
+
+**Анастасія Шопська** · [репозиторій](https://github.com/Shopska/HW_4_Shopska) · модель: [адаптер](https://huggingface.co/nastyashopska/MamayLM-4B-uk-math-pot-lora), [merged](https://huggingface.co/nastyashopska/MamayLM-4B-uk-math-pot)
+
+## Задача та ідея
+
+Треба було змусити Gemma-3-4B або MamayLM-4B правильно відповідати на українські текстові задачі за 5 клас. Метрика — точний збіг відповіді. Ідея: модель пише Python-код, а ми його виконуємо (program-of-thought, далі pot). Потім цю поведінку я закріпила дистиляцією з Qwen3-4B.
+
+## Дані та валідація
+
+Validation: 20% train (306 задач), стратифіковано за skill, seed 42. Решта 1220 задач пішли на few-shot приклади й навчальні дані.
+
+Формат відповіді в train підпорядковується простому правилу, без жодного винятку на 1526 рядках: неціла відповідь записується десятковим дробом, якщо в умові є десяткове число, і нескоротним дробом a/b, якщо ні.
+
+## Промптинг
+
+Обидві моделі запускалися на одному val, greedy-декодування (детальніше в Таблиці 1 та в додатку).
+
+| стратегія | Gemma | MamayLM |
+|---|---|---|
+| direct (лише відповідь) | 60.8 | 66.0 |
+| chain-of-thought | 73.2 | 82.7 |
+| plan-then-solve | — | 82.0 |
+| few-shot (3 приклади того ж skill) | — | 71.9 |
+| pot (код, 2 приклади в промпті) | **93.8** | 90.2 |
+| pot + self-consistency (5 семплів) | — | 93.5 |
+
+*Таблиця 1. Accuracy на val (%).*
+
+
+**Аналіз помилок.** З 53 помилок MamayLM у CoT лише 6 збігаються з `typical_errors` з датасету. Отже, більшість помилок — це збої обчислень (97 × 73 = 6971), а не учнівські помилки розуміння.
+## Fine-tuning: дистиляція з Qwen3-4B
+
+**Результат: 99.7% на val** (305/306), до того ж утричі швидше за базовий pot, бо промпт і відповіді коротші. Для порівняння, сам Qwen3 на цьому val має 97.1%.
+
+Fine-tuning я робила на MamayLM, бо Gemma прогнала вже після SFT. 
+
+## Що не спрацювало
+
+- **vLLM для Gemma 3 на T4.** У fp16 Gemma 3 переповнюється і видає порожні відповіді, а bf16 T4 не підтримує. У fp32 на двох T4 ваги влазять, але ядру attention потрібно 80 КБ shared memory (head size 256), а в T4 лише 64 КБ. Зменшення `block_size` не допомогло. 
+- **OOM на другій GPU.** `device_map="auto"` розподілив ваги нерівно, а батч рахувався кількістю задач, тож довгі few-shot промпти не влазили.
+- **Few-shot**, див. вище: стало гірше, ніж без прикладів.
+- **Ліміт 512 токенів для CoT.** 7% відповідей Gemma не встигли дійти до «Відповідь:». Це частково пояснює, чому CoT для Gemma нижчий за референс організаторів (81.1).
+
+## Фінальна модель і запуск
+
+Фінальний сабміт: `submission_mamay_sft_pot_sft.csv` — MamayLM + LoRA, pot, greedy. **Public: 0.98689.**
+
+Запуск на Kaggle (GPU T4 x2, Internet On, датасет з `src/hw4_utils.py`, секрети `HF_TOKEN` / `HF_TOKEN_WRITE`):
+1. `02_teacher_data.ipynb` → `sft_pot.jsonl`
+2. `03_sft_unsloth.ipynb` → адаптер і merged-модель на HF
+3. `01_prompting.ipynb`: `MODEL_KEY = "mamay" / "gemma"` для baseline, `"mamay_sft"` + `RUN_TEST = True` для сабміту.
+
+Якби був ще час: спробувала б SFT для Gemma, одну епоху замість двох і синтетичні задачі на округлення.
+
+
 ---
-title: Homework 1 -- Your Title Here
-author: John Doe
-course: Artificial Intelligence · UCU
-date: 2026-10-12
----
 
-## Introduction
+## Додаток
 
-Write your report here using regular **Markdown**. This text is an example — replace it.
+**Accuracy за skill (val), найцікавіші рядки.** Повна таблиця в `results/per_skill_val.csv`.
 
-## Method
+| skill | Gemma CoT | Mamay CoT | Gemma pot | Mamay pot | Mamay SFT |
+|---|---|---|---|---|---|
+| N-ROUND | 0.42 | 0.33 | 1.00 | 0.25 | 0.92 |
+| F-MIXED | 1.00 | 0.86 | 0.71 | 0.14 | 1.00 |
+| F-REDUCE | 0.64 | 0.55 | 0.36 | 0.73 | 1.00 |
+| U-MASS | 0.55 | 0.73 | 0.82 | 0.64 | 1.00 |
+| N-ADD-MULTI | 0.50 | 0.50 | 1.00 | 1.00 | 1.00 |
+| N-SUB-MULTI | 0.33 | 0.92 | 1.00 | 1.00 | 1.00 |
+| N-DIVREM | 0.17 | 0.92 | 1.00 | 1.00 | 1.00 |
+| D-MUL10 | 0.33 | 1.00 | 1.00 | 1.00 | 1.00 |
+| N-LCM | 0.33 | 0.67 | 1.00 | 0.89 | 1.00 |
 
-Inline math works with single dollars: $f(x) = \sigma(Wx + b)$. Display math uses double dollars:
-
-$$
-\mathcal{L}(\theta) = -\frac{1}{N}\sum_{i=1}^{N} y_i \log \hat{y}_i
-$$
-
-Code blocks are highlighted:
-
-```python
-def accuracy(y_true, y_pred):
-    return (y_true == y_pred).mean()
-```
-
-## Results
-
-| Model    | Accuracy | F1   |
-|----------|----------|------|
-| Baseline | 0.71     | 0.68 |
-| Ours     | 0.84     | 0.82 |
-
-Images go into the `images/` folder:
-
-<!-- ![Training loss](images/loss.png) -->
-
-## Conclusion
-
-> Summarize your findings here.
+![Train loss LoRA SFT](images/sft_loss.png)
